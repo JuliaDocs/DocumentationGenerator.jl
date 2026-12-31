@@ -58,6 +58,20 @@ const julia = first(Base.julia_cmd())
         @test isfile(logfile)
         @test replace(String(read(logfile)), '\n' => "") == logstr
     end
+
+    # A child that ignores SIGTERM is killed even though its parent has exited.
+    let
+        pidfile = tempname()
+        str = "trap '' TERM; echo \$\$ > $pidfile; while :; do sleep 1; done"
+        proc, task = DocumentationGenerator.run_with_timeout(
+            `sh -c "sh -c \"\$0\" & sleep 60" $str`, timeout=3, kill_timeout=2)
+        wait(task)
+        @test !process_running(proc)
+        pid = strip(read(pidfile, String))
+        # A killed process can stay a zombie until it is reaped.
+        state = readchomp(ignorestatus(`ps -o stat= -p $pid`))
+        @test isempty(state) || startswith(strip(state), "Z")
+    end
 end
 
 @testset "package installation and using" begin
