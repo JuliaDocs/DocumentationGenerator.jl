@@ -55,15 +55,19 @@ function run_with_timeout(
                 total = time() - job_start
                 if elapsed > timeout || total > max_timeout
                     verbose && @info("Terminating $name")
-                    kill_pg(process)
-                    # Handle scenarios where SIGTERM is blocked/ignored/handled by the process
+                    # Looked up now, since it cannot be once the process has exited.
+                    pgid = get_pgid(getpid(process))
+                    kill_pg(process, pgid)
+                    # Handle scenarios where SIGTERM is blocked/ignored/handled by the process,
+                    # or by a process it started, which can outlive it.
                     start_time = time()
-                    while process_running(process)
+                    while process_running(process) || process_group_running(pgid)
                         if time() - start_time > kill_timeout
                             verbose && @info("Killing $name")
-                            kill_pg(process, true)
+                            kill_pg(process, pgid, true)
+                            process_running(process) || break
                         end
-                        sleep(5)
+                        sleep(min(5, kill_timeout))
                     end
                     break
                 end
@@ -124,23 +128,20 @@ function get_pgid(pid::Int32)
     return parse(Int32, strip(out))
 end
 
-function kill_pg(p::Base.Process, force = false)
-    pgid = get_pgid(getpid(p))
+function kill_pg(p::Base.Process, pgid, force = false)
     if isnothing(pgid)
-        @warn "No process group found for $process"
-        kill(p)
+        @warn "No process group found for $p"
+        kill(p, force ? Base.SIGKILL : Base.SIGTERM)
     else
         kill_process_group(pgid, force)
     end
 end
 
-function kill_process_group(pid::Int32, force)
-    pgid = get_pgid(pid)
-    type = if force
-        "KILL"
-    else
-        "TERM"
-    end
-    cmd = ["kill", "-$type", "--", "-$pgid"]
-    run(Cmd(cmd))
+function kill_process_group(pgid::Int32, force)
+    type = force ? "KILL" : "TERM"
+    # Fails if the last process of the group has exited in the meantime.
+    run(ignorestatus(pipeline(`kill -$type -- -$pgid`, stderr = devnull)))
 end
+
+process_group_running(::Nothing) = false
+process_group_running(pgid::Int32) = success(pipeline(`kill -0 -- -$pgid`, stderr = devnull))
